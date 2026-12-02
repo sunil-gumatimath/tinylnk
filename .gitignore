@@ -54,3 +54,4 @@ yarn-error.log*
 bun.log
 
 .vercel
+.neon

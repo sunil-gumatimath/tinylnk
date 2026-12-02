@@ -310,12 +310,16 @@ Copy `.env.example` to `.env` and customise:
 | `TINYLNK_REDIRECT_WARNING` | `false` | Show an interstitial warning page before redirecting to external URLs (click counted only on continue) |
 | `TINYLNK_ENABLE_DOCS` | `false` | Expose the OpenAPI schema and Swagger UI at `/openapi.json` and `/docs` |
 | `TINYLNK_DNS_CHECK` | `false` | Resolve hostnames on shorten and reject ones pointing at private/link-local ranges |
+| `TINYLNK_DNS_FALLBACK` | `false` | Resolve Neon hostnames over DNS-over-HTTPS when the local resolver cannot; replaces the process-wide resolver, so opt in only if needed |
+| `FORWARDED_ALLOW_IPS` | `127.0.0.1` | Proxies whose `X-Forwarded-For` is trusted (uvicorn). Set it to your reverse proxy's address; never `*` in public — rate limits key on this address |
 | `TINYLNK_ADMIN_USER_IDS` | *(empty)* | Comma-separated Clerk user ids that may manage **every** link, including ownerless legacy rows |
-| `TINYLNK_RATE_LIMIT_*` | see `.env.example` | Per-endpoint SlowAPI limit strings (`SHORTEN`, `UPDATE`, `STATS`, `EXPORT`, `RECENT`, `TAGS`, `DELETE`, `REDIRECT`, `QR`) |
+| `TINYLNK_AUTH_DISABLED` | `false` | Dev only: treat every request as an admin and skip Clerk entirely. Requires the matching `VITE_AUTH_DISABLED` for the dashboard. Never enable in a shared deployment |
+| `TINYLNK_RATE_LIMIT_*` | see `.env.example` | Per-endpoint SlowAPI limit strings (`SHORTEN`, `UPDATE`, `STATS`, `EXPORT`, `RECENT`, `TAGS`, `DELETE`, `REDIRECT`, `QR`, `ME`) |
 | `LOG_LEVEL` | `INFO` | Logging threshold: `DEBUG`, `INFO`, `WARNING`, `ERROR`, or `CRITICAL` |
 | `LOG_FORMAT` | `text` | Set to `json` for structured logs |
 | `SENTRY_DSN` | *(empty)* | Optional Sentry error-tracking DSN |
 | `VITE_CLERK_PUBLISHABLE_KEY` | *(empty)* | Clerk publishable key for the browser. Vite **inlines** it at build time, so the frontend must be rebuilt after changing it. When unset, the sign-in UI is hidden (shortening still works). |
+| `VITE_AUTH_DISABLED` | `false` | Dev only: show the dashboard without signing in. Must match `TINYLNK_AUTH_DISABLED` on the backend. Inlined at build time |
 | `CLERK_ISSUER` | *(empty)* | Expected `iss` claim of incoming Clerk JWTs. The backend fetches signing keys from `<CLERK_ISSUER>/.well-known/jwks.json`. |
 | `CLERK_PUBLISHABLE_KEY` | *(empty)* | Optional backend fallback: the issuer is derived from this key when `CLERK_ISSUER` is unset. |
 
