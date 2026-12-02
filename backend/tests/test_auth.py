@@ -17,6 +17,7 @@ from conftest import (
 from fastapi.testclient import TestClient
 
 from app import auth
+from app import main
 
 
 class TestPublicEndpoints:
@@ -403,3 +404,28 @@ class TestClerkTokenVerification:
             algorithm="HS256",
         )
         assert auth.verify_clerk_token(token) is None
+
+
+class TestAuthDisabled:
+    """TINYLNK_AUTH_DISABLED makes every request the built-in admin."""
+
+    @pytest.fixture(autouse=True)
+    def _disable_auth(self, monkeypatch):
+        monkeypatch.setattr(auth, "AUTH_DISABLED", True)
+        monkeypatch.setattr(main, "ADMIN_USER_IDS", {auth.AUTH_DISABLED_SUB})
+
+    def test_me_returns_disabled_identity(self, client: TestClient):
+        response = client.get("/api/me")
+        assert response.status_code == 200
+        assert response.json() == {"sub": auth.AUTH_DISABLED_SUB}
+
+    def test_management_endpoints_open_without_token(self, client: TestClient):
+        assert client.get("/api/recent").status_code == 200
+        assert client.get("/api/tags").status_code == 200
+
+    def test_create_and_manage_without_token(self, client: TestClient):
+        created = client.post("/api/shorten", json={"url": "https://example.com/open"})
+        assert created.status_code == 200
+        code = created.json()["short_code"]
+        assert client.get(f"/api/stats/{code}").status_code == 200
+        assert client.delete(f"/api/urls/{code}").status_code == 204

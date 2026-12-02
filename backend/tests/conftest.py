@@ -51,6 +51,10 @@ else:
         os.path.join(os.environ.get("TEMP", "/tmp"), "tinylnk_test.db")
     )
 
+# Tests exercise the real Clerk path; never inherit a local dev auth bypass.
+# Set (not pop) so the .env that app.main loads cannot re-add it.
+os.environ["TINYLNK_AUTH_DISABLED"] = "false"
+
 import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
