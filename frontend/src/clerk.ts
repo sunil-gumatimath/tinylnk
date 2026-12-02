@@ -5,6 +5,9 @@ export const CLERK_ENABLED = Boolean(
 	import.meta.env.VITE_CLERK_PUBLISHABLE_KEY,
 );
 
+/** Dev-only: backend treats every request as admin (TINYLNK_AUTH_DISABLED). */
+export const AUTH_DISABLED = import.meta.env.VITE_AUTH_DISABLED === "true";
+
 /**
  * Clerk's own UI (Sign In modal, user popover, UserButton) does not inherit the
  * app's AntD theme, so it has to be told. Values mirror the light/dark palettes

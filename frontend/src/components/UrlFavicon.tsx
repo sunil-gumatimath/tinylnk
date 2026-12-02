@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React from "react";
 import { Globe } from "lucide-react";
 import { extractDomain } from "../ui";
 
@@ -9,6 +9,13 @@ interface UrlFaviconProps {
   title?: string;
 }
 
+/**
+ * Destination badge for a link card.
+ *
+ * Deliberately local: a remote favicon lookup (Google S2 / DuckDuckGo) would
+ * send every destination domain on the dashboard to a third party, which is
+ * exactly the tracking a self-hosted shortener exists to avoid.
+ */
 export const UrlFavicon: React.FC<UrlFaviconProps> = ({
   url,
   size = 28,
@@ -16,34 +23,7 @@ export const UrlFavicon: React.FC<UrlFaviconProps> = ({
   title,
 }) => {
   const domain = extractDomain(url);
-  // Source tier: 0 = Google S2 (64px high-res), 1 = DuckDuckGo .ico, 2 = Fallback Lucide Globe
-  const [sourceTier, setSourceTier] = useState<number>(0);
-  const [prevUrl, setPrevUrl] = useState(url);
-
-  // Reset tier when URL changes (React render-pass adjustment pattern)
-  if (url !== prevUrl) {
-    setPrevUrl(url);
-    setSourceTier(0);
-  }
-
   const iconSize = Math.max(14, Math.round(size * 0.58));
-
-  const getFaviconSrc = () => {
-    if (!domain) return null;
-    if (sourceTier === 0) {
-      return `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=64`;
-    }
-    if (sourceTier === 1) {
-      return `https://icons.duckduckgo.com/ip3/${encodeURIComponent(domain)}.ico`;
-    }
-    return null;
-  };
-
-  const handleImgError = () => {
-    setSourceTier((prev) => prev + 1);
-  };
-
-  const currentSrc = getFaviconSrc();
 
   return (
     <div
@@ -54,26 +34,10 @@ export const UrlFavicon: React.FC<UrlFaviconProps> = ({
         minWidth: `${size}px`,
         minHeight: `${size}px`,
       }}
-      title={title || domain || "Website icon"}
-      aria-label={domain ? `${domain} logo` : "Website logo"}
+      title={title || domain || "Website"}
+      aria-label={domain ? `Destination: ${domain}` : "Destination"}
     >
-      {currentSrc && sourceTier < 2 ? (
-        <img
-          src={currentSrc}
-          alt={domain ? `${domain} icon` : "Website icon"}
-          width={iconSize}
-          height={iconSize}
-          className="url-favicon-img"
-          loading="lazy"
-          onError={handleImgError}
-        />
-      ) : (
-        <Globe
-          size={iconSize}
-          className="url-favicon-fallback"
-          aria-hidden="true"
-        />
-      )}
+      <Globe size={iconSize} className="url-favicon-fallback" aria-hidden="true" />
     </div>
   );
 };

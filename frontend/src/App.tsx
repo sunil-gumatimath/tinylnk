@@ -1,31 +1,19 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
-import { SignInButton } from "@clerk/react";
-import { CLERK_ENABLED, useAppAuth } from "./clerk";
-import { LazyMotion, MotionConfig, domAnimation, motion, AnimatePresence } from "framer-motion";
-import {
-	App as AntdApp,
-	Alert,
-	Button,
-	Form,
-	Input,
-	Layout,
-	Select,
-	Skeleton,
-	Typography,
-} from "antd";
-import { Activity, FolderOpen, Link2, LogIn, MousePointerClick, RefreshCw, ScanQrCode, Search } from "lucide-react";
+import { AUTH_DISABLED, CLERK_ENABLED, useAppAuth } from "./clerk";
+import { LazyMotion, MotionConfig, domAnimation } from "framer-motion";
+import { App as AntdApp, Button, Form, Layout } from "antd";
 import { useTheme } from "./ThemeProvider";
 import { Navbar } from "./components/Navbar";
 import { Hero } from "./components/Hero";
 import { StatsStrip } from "./components/StatsStrip";
-import { CornerTicks } from "./components/CornerTicks";
 import { SectionGridLines } from "./components/SectionGridLines";
-import { LinkCard } from "./components/LinkCard";
+import { DashboardSection } from "./components/DashboardSection";
+import { Features } from "./components/Features";
+import { SiteFooter } from "./components/SiteFooter";
 import { EditModal } from "./components/EditModal";
 import { DeleteModal } from "./components/DeleteModal";
 import { QrModal } from "./components/QrModal";
 import { ShortenerForm } from "./components/ShortenerForm";
-import { Logo } from "./components/Logo";
 import { errorText, linkStatus, normalizeUrl, readJson, resolveExpiry, validateDestination } from "./ui";
 
 const StatsModal = lazy(() => import("./components/StatsModal"));
@@ -33,20 +21,8 @@ import type { EditFormValues } from "./components/EditModal";
 import type { ShortenFormValues, ShortenedURL } from "./types";
 
 const { Content } = Layout;
-const { Title, Paragraph } = Typography;
 // Page size for the dashboard's /api/recent pagination.
 const LINKS_PAGE_SIZE = 25;
-
-const cardVariants = {
-	hidden: { opacity: 0, y: 20, scale: 0.97 },
-	visible: (i: number) => ({
-		opacity: 1,
-		y: 0,
-		scale: 1,
-		transition: { delay: Math.min(i, 5) * 0.04, duration: 0.25 },
-	}),
-	exit: { opacity: 0, scale: 0.95, transition: { duration: 0.2 } },
-};
 
 function App() {
 	const [form] = Form.useForm<ShortenFormValues>();
@@ -73,7 +49,7 @@ function App() {
 	// "unknown" so the header doesn't flash the signed-out controls.
 	const authLoading = CLERK_ENABLED && isSignedIn === undefined;
 
-	const isAuthed = !authLoading && isSignedIn === true;
+	const isAuthed = AUTH_DISABLED || (!authLoading && isSignedIn === true);
 
 	// New state for features
 	const [editModalVisible, setEditModalVisible] = useState(false);
@@ -192,7 +168,6 @@ function App() {
 	};
 
 	const loadMoreLinks = () => fetchRecentLinks(undefined, undefined, undefined, linksOffset);
-
 
 	const handleCopy = async (text: string) => {
 		try {
@@ -314,6 +289,10 @@ function App() {
 			message.success("Link deleted.");
 			const deletedId = deletingRecord.id;
 			setRecentLinks((prev) => prev.filter((l) => l.id !== deletedId));
+			// The offset counts rows already fetched from the server; a deleted
+			// row is gone from that list, so leaving the offset alone would ask
+			// for the next page one row too far and silently skip a link.
+			setLinksOffset((offset) => Math.max(0, offset - 1));
 			setResult((prev) => (prev?.id === deletedId ? null : prev));
 			setDeleteModalVisible(false);
 			setDeletingRecord(null);
@@ -419,6 +398,8 @@ function App() {
 		return () => window.removeEventListener("keydown", onKey);
 	}, []);
 
+	const focusShortener = () => document.getElementById("tinylnk-url-input")?.focus();
+
 	return (
 		<MotionConfig reducedMotion="user">
 			<LazyMotion features={domAnimation}>
@@ -460,269 +441,39 @@ function App() {
 							<div id="dashboard" className="dashboard-anchor">
 								<SectionGridLines top={false} bottom={true} highlightCorner="none" />
 								<div className="section-container">
-							{/* Signed-out visitors can still shorten links, but the
-							    dashboard (search, cards, analytics) needs auth — say so
-							    instead of silently hiding it. */}
-							{CLERK_ENABLED && !isAuthed && !authLoading && (
-								<motion.section
-									className="dashboard-section"
-									initial={{ opacity: 0, y: 30 }}
-									animate={{ opacity: 1, y: 0 }}
-									transition={{ delay: 0.3, duration: 0.5 }}
-								>
-									<div className="empty-state panel-surface">
-										<LogIn size={44} />
-										<Title level={4}>Manage your links</Title>
-
-										<Paragraph className="dashboard-subtitle">
-											You can create a short link without signing in. Authorized users can sign in to edit links and view click analytics.
-										</Paragraph>
-										<SignInButton mode="modal"><Button type="primary">Sign in to manage links</Button></SignInButton>
-									</div>
-								</motion.section>
-							)}
-
-							{isAuthed && (
-								<motion.section
-									className="dashboard-section"
-									initial={{ opacity: 0, y: 30 }}
-									animate={{ opacity: 1, y: 0 }}
-									transition={{ delay: 0.3, duration: 0.5 }}
-								>
-									<div className="dashboard-header">
-										<div className="dashboard-header-info">
-											<div className="dashboard-title-row">
-												<Title level={3} className="dashboard-title">
-													Dashboard
-												</Title>
-												{linksLoaded && !linksError ? (
-													<span className="dashboard-count">
-														{dashboardStats.total}{hasMoreLinks ? "+" : ""} {dashboardStats.total === 1 ? "link" : "links"}
-													</span>
-												) : null}
-											</div>
-											<Paragraph className="dashboard-subtitle">
-												Track performance, edit destinations, and explore click analytics.
-											</Paragraph>
-										</div>
-										<Button
-											onClick={() => fetchRecentLinks()}
-											loading={tableLoading}
-											icon={<RefreshCw size={16} />}
-										>
-											Refresh
-										</Button>
-									</div>
-
-									<div className="dash-kpi-strip">
-										<div className="dash-kpi panel-surface">
-											<span className="dash-kpi-icon"><Link2 size={17} /></span>
-											<div>
-												<strong>{linksLoaded ? dashboardStats.total : "?"}{hasMoreLinks ? "+" : ""}</strong>
-												<span>Links loaded</span>
-											</div>
-										</div>
-										<div className="dash-kpi panel-surface">
-											<span className="dash-kpi-icon"><MousePointerClick size={17} /></span>
-											<div>
-												<strong>{linksLoaded ? dashboardStats.clicks.toLocaleString() : "?"}</strong>
-												<span>Total clicks</span>
-											</div>
-										</div>
-										<div className="dash-kpi panel-surface">
-											<span className="dash-kpi-icon"><Activity size={17} /></span>
-											<div>
-												<strong>{linksLoaded ? dashboardStats.active.toLocaleString() : "?"}</strong>
-												<span>Active now</span>
-											</div>
-										</div>
-									</div>
-
-									<motion.div className="search-toolbar" layout>
-										<Input
-											prefix={<Search size={16} />}
-											placeholder="Search URLs, aliases, or codes"
-											aria-label="Search links"
-											value={searchQuery}
-											onChange={(e) => setSearchQuery(e.target.value)}
-											allowClear
-											className="search-input"
-										/>
-										<Select
-												placeholder={availableTags.length > 0 ? "Filter by tag" : "No tags yet"}
-												aria-label="Filter links by tag"
-												allowClear
-												disabled={availableTags.length === 0 && !filterTag}
-												className="tag-filter"
-												value={filterTag}
-												onChange={(value) => setFilterTag(value ?? null)}
-												options={availableTags.map((tag) => ({
-													value: tag,
-													label: tag,
-												}))}
-											/>
-									</motion.div>
-
-									{!linksLoaded ? (
-										<div className="links-grid" aria-label="Loading links" role="status">
-											{Array.from({ length: 6 }).map((_, i) => (
-											<div key={i} className="link-card panel-surface">
-												<Skeleton active title={{ width: "55%" }} paragraph={{ rows: 3 }} />
-											</div>
-										))}
-										</div>
-									) : linksError ? (
-										<Alert type="error" showIcon title="Could not load links" description={linksError}
-											action={<Button onClick={() => fetchRecentLinks()}>Try again</Button>} />
-									) : recentLinks.length === 0 ? (
-										<div className="empty-state panel-surface">
-											<FolderOpen size={44} />
-											<Title level={4}>{searchQuery || filterTag ? "No matching links" : "No links yet"}</Title>
-											<Paragraph>{searchQuery || filterTag ? "Try a different search or clear your filters." : "Create a short link to start sharing and tracking clicks."}</Paragraph>
-											<Button onClick={() => {
-												if (searchQuery || filterTag) { setSearchQuery(""); setFilterTag(null); }
-												else document.getElementById("tinylnk-url-input")?.focus();
-											}}>{searchQuery || filterTag ? "Clear filters" : "Create a link"}</Button>
-										</div>
-									) : (
-										<>
-												<div className={`links-grid${tableLoading ? " is-updating" : ""}`}>
-													<AnimatePresence mode="popLayout">
-												{recentLinks.map((link, index) => (
-													<motion.div
-														key={link.id}
-														custom={index}
-														variants={cardVariants}
-														initial="hidden"
-														animate="visible"
-														exit="exit"
-														layout
-													>
-														<LinkCard
-															record={link}
-															getShortUrl={getShortUrl}
-															onCopy={handleCopy}
-															onShare={handleShare}
-															onShowStats={showStats}
-															onDelete={handleDelete}
-															onEdit={handleEdit}
-															onShowQr={(shortCode) => {
-																setCurrentQrCode(shortCode);
-																setQrModalVisible(true);
-															}}
-														/>
-													</motion.div>
-												))}
-											</AnimatePresence>
-											</div>
-												<div className="links-footer">
-													<span className="links-count">
-														Showing {recentLinks.length} links{tableLoading ? " \u00b7 Updating\u2026" : ""}
-													</span>
-													{hasMoreLinks ? (
-														<Button onClick={loadMoreLinks} loading={tableLoading}>
-															Load more links
-														</Button>
-													) : null}
-												</div>
-											</>
-									)}
-								</motion.section>
-							)}
+									<DashboardSection
+										isAuthed={isAuthed}
+										authLoading={authLoading}
+										linksLoaded={linksLoaded}
+										linksError={linksError}
+										tableLoading={tableLoading}
+										links={recentLinks}
+										hasMoreLinks={hasMoreLinks}
+										counts={dashboardStats}
+										searchQuery={searchQuery}
+										onSearchChange={setSearchQuery}
+										filterTag={filterTag}
+										onFilterTagChange={setFilterTag}
+										availableTags={availableTags}
+										onRefresh={() => fetchRecentLinks()}
+										onLoadMore={loadMoreLinks}
+										onCreateLink={focusShortener}
+										getShortUrl={getShortUrl}
+										onCopy={handleCopy}
+										onShare={handleShare}
+										onShowStats={showStats}
+										onEdit={handleEdit}
+										onDelete={handleDelete}
+										onShowQr={(shortCode) => {
+											setCurrentQrCode(shortCode);
+											setQrModalVisible(true);
+										}}
+									/>
 								</div>
 							</div>
 
-							<section className="features-section" id="features" aria-labelledby="features-title">
-								<SectionGridLines top={false} bottom={true} highlightCorner="none" />
-								<div className="section-container">
-									<header className="features-heading">
-										<span className="section-kicker"><span aria-hidden="true">//</span> CAPABILITIES</span>
-										<h2 id="features-title">More than shorter links</h2>
-										<p>Choose a memorable address, share it as a QR code, and see how people use it.</p>
-									</header>
-									<div className="features-grid">
-										<article className="feature-card feature-card--alias has-corner-ticks">
-											<CornerTicks />
-											<span className="feature-icon"><Link2 size={18} /></span>
-											<div>
-												<span className="feature-label">CUSTOM ALIASES</span>
-												<h3>Choose your own link name</h3>
-												<p>Replace a random code with a name that’s easy to recognize and share.</p>
-											</div>
-										</article>
-										<article className="feature-card has-corner-ticks">
-											<CornerTicks />
-											<span className="feature-icon"><ScanQrCode size={18} /></span>
-											<div>
-												<span className="feature-label">QR SHARING</span>
-												<h3>Share links in print</h3>
-												<p>Download a QR code for any short link and choose its colors.</p>
-											</div>
-										</article>
-										<article className="feature-card feature-card--analytics has-corner-ticks">
-											<CornerTicks />
-											<span className="feature-icon"><Activity size={18} /></span>
-											<div>
-												<span className="feature-label">CLICK ANALYTICS</span>
-												<h3>Understand your traffic</h3>
-												<p>Review click trends, browsers, operating systems, referring sites, and individual visits.</p>
-											</div>
-										</article>
-									</div>
-								</div>
-							</section>
-
-							<footer className="site-footer">
-								<SectionGridLines top={false} bottom={false} highlightCorner="none" />
-								<div className="section-container">
-									<div className="footer-frame">
-										<span className="crosshair ch-tl" aria-hidden="true" />
-										<span className="crosshair ch-tr" aria-hidden="true" />
-										<span className="crosshair ch-bl" aria-hidden="true" />
-										<span className="crosshair ch-br" aria-hidden="true" />
-
-										<div className="footer-top">
-											<div className="footer-brand-col">
-												<a href="#top" className="footer-brand" aria-label="tinylnk home">
-													<Logo size="md" />
-												</a>
-												<p className="footer-desc">
-													Modern, fast, self-hosted link management with real-time analytics and QR code generation.
-												</p>
-											</div>
-
-											<div className="footer-links-grid">
-												<div className="footer-col">
-													<span className="footer-col-title">NAVIGATION</span>
-													<a href="#shorten-form">Create short link</a>
-													<a href="#dashboard">Dashboard</a>
-													<a href="#features">Capabilities</a>
-												</div>
-												<div className="footer-col">
-													<span className="footer-col-title">TECH STACK</span>
-													<span className="footer-spec-item">FastAPI backend</span>
-													<span className="footer-spec-item">Neon PostgreSQL</span>
-													<span className="footer-spec-item">React 19 + Vite</span>
-												</div>
-												<div className="footer-col">
-													<span className="footer-col-title">PROJECT</span>
-													<a href="https://github.com/sunil-gumatimath/tinylnk" target="_blank" rel="noopener noreferrer">
-														GitHub Repository ↗
-													</a>
-													<a href="https://github.com/sunil-gumatimath/tinylnk/issues" target="_blank" rel="noopener noreferrer">
-														Report an Issue ↗
-													</a>
-												</div>
-											</div>
-										</div>
-
-										<div className="footer-bottom">
-											<span className="footer-note">SELF-HOSTED LINK SHORTENER // OPEN SOURCE</span>
-											<span className="footer-mono-tag">v1.0.0</span>
-										</div>
-									</div>
-								</div>
-							</footer>
+							<Features />
+							<SiteFooter />
 
 							{/* ─── Modals ─────────────────────────────────────────────── */}
 							{statsModalVisible && statsCode && (
