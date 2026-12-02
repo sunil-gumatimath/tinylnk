@@ -15,6 +15,9 @@ services:
       # There is no local database volume: point DATABASE_URL at Neon or any
       # reachable PostgreSQL instance.
       - TINYLNK_CORS_ORIGINS=${TINYLNK_CORS_ORIGINS:-http://localhost:8000}
+      # Trusted proxies for X-Forwarded-For (uvicorn reads this). Leave at the
+      # default unless tinylnk sits behind a reverse proxy you control.
+      - FORWARDED_ALLOW_IPS=${FORWARDED_ALLOW_IPS:-127.0.0.1}
       - TINYLNK_REDIRECT_WARNING=${TINYLNK_REDIRECT_WARNING:-false}
       - TINYLNK_ENABLE_DOCS=${TINYLNK_ENABLE_DOCS:-false}
       # Hostname resolution for shorten-time SSRF checks (opt-in; costs a DNS

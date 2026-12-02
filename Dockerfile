@@ -60,7 +60,10 @@ USER 1000:1000
 
 EXPOSE 8000
 
-CMD ["uvicorn", "backend.app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips=*"]
+# --proxy-headers makes uvicorn take the client IP from X-Forwarded-For, but
+# only for the proxies listed in FORWARDED_ALLOW_IPS (default 127.0.0.1).
+# Trusting "*" would let any client forge its address and bypass the rate limits.
+CMD ["uvicorn", "backend.app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers"]
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD curl -f http://localhost:8000/api/health || exit 1

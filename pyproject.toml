@@ -1,8 +1,9 @@
 [project]
 name = "tinylnk"
 version = "1.0.0"
-# Matches the Dockerfile base image (python:3.10-slim) so the same code runs
-# locally and in the container.
+# Minimum supported version. The Dockerfile image (python:3.12-slim) and CI
+# both run 3.12; uv.lock is resolved against this minimum, so the floor and the
+# lock file stay in step.
 requires-python = ">=3.10"
 dependencies = [
   "fastapi==0.115.0",
@@ -27,12 +28,11 @@ dev = [
 
 [tool.vercel]
 entrypoint = "backend.app.main:app"
-
-[tool.vercel.scripts]
-build = "cd frontend && bun install --frozen-lockfile && bun run build"
+# The build command lives in vercel.json only — one place to change it.
 
 [tool.ruff]
 line-length = 100
+# Lint against the minimum supported version, not the newest interpreter.
 target-version = "py310"
 extend-exclude = ["frontend"]
 

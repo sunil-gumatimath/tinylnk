@@ -7,7 +7,9 @@ on:
     branches: [main]
 
 env:
-  PYTHON_VERSION: "3.10"
+  # Keep this in step with the Dockerfile's base image: CI should run the
+  # interpreter the image ships, not an older one.
+  PYTHON_VERSION: "3.12"
   NODE_VERSION: "22"
 
 jobs:
@@ -58,6 +60,22 @@ jobs:
     name: Test
     needs: lint
     runs-on: ubuntu-latest
+    # Production is PostgreSQL. The suite runs against SQLite for speed and a
+    # second time against this database, so dialect-specific SQL (date bucketing,
+    # the guarded UPDATE, the migration DDL) is actually exercised.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: tinylnk_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -71,10 +89,18 @@ jobs:
         run: |
           pip install --no-cache-dir -r backend/requirements.txt
 
-      - name: Run tests with pytest
+      - name: Run tests with pytest (SQLite test backend)
         run: |
           pip install pytest pytest-asyncio httpx
-          python -m pytest backend/tests -v --tb=short
+          python -m pytest backend/tests -q --tb=short
+        continue-on-error: false
+
+      - name: Run tests with pytest (PostgreSQL)
+        run: |
+          python -m pytest backend/tests -q --tb=short
+        env:
+          # conftest refuses any database whose name lacks "test".
+          TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/tinylnk_test
         continue-on-error: false
 
       - name: Upload test results
