@@ -131,6 +131,49 @@ class TestIpAnonymization:
 # Request Size Limit — middleware
 # ===========================================================================
 
+class TestChunkedBodyLimit:
+    """A body without Content-Length must still be size-limited."""
+
+    def test_chunked_upload_over_1mb_rejected(self, client: TestClient):
+        """Streaming the body (no Content-Length) does not bypass the limit."""
+
+        def chunks():
+            for _ in range(3):
+                yield b"x" * 1_000_000  # 3 MB in total
+
+        response = client.post(
+            "/api/shorten",
+            content=chunks(),
+            headers={"Content-Type": "application/json"},
+        )
+        assert response.status_code == 413, response.text
+
+
+class TestRateLimit:
+    """Rate limiting is off for the rest of the suite (see conftest), so this is
+    the one test that switches it back on — otherwise a broken limiter would
+    still come out as a green run."""
+
+    def test_shorten_returns_429_past_the_limit(self, client: TestClient):
+        """TINYLNK_RATE_LIMIT_SHORTEN defaults to 30/minute."""
+        from app.main import limiter
+
+        limiter.reset()
+        limiter.enabled = True
+        try:
+            responses = [
+                client.post("/api/shorten", json={"url": f"https://example.com/rl-{i}"})
+                for i in range(31)
+            ]
+        finally:
+            limiter.enabled = False
+            limiter.reset()
+
+        assert [r.status_code for r in responses[:30]] == [200] * 30
+        assert responses[30].status_code == 429
+        assert "too many" in responses[30].json()["detail"].lower()
+
+
 class TestRequestSizeLimit:
     """The RequestSizeLimitMiddleware rejects payloads over 1 MB."""
 

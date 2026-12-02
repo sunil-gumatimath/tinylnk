@@ -2,6 +2,7 @@
 
 import ipaddress
 import os
+import re
 import socket
 import string
 from urllib.parse import urlparse
@@ -14,6 +15,28 @@ from urllib.parse import urlparse
 # resolves publicly for the server may resolve privately for the visitor. The
 # check stops the simple case; it cannot stop per-victim DNS answers.
 DNS_CHECK = os.getenv("TINYLNK_DNS_CHECK", "false").lower() == "true"
+
+
+#: A scheme that is actually used as a URL prefix (``http://``, ``HTTPS://``).
+_SCHEME_RE = re.compile(r"^([a-zA-Z][a-zA-Z0-9+.-]*)://")
+#: A scheme without ``//`` (``mailto:``, ``javascript:``) — but NOT ``host:port``,
+#: which is why the character after the colon must not be a digit.
+_UNSLASHED_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:(?!\d)")
+
+
+def normalize_scheme(url: str) -> str | None:
+    """Return *url* with an http(s) scheme, or None for any other scheme.
+
+    The scheme is matched case-insensitively by regex rather than with
+    ``urlparse``: ``urlparse("example.com:8080")`` reads ``example.com`` as the
+    scheme, which would reject a bare host with a port.
+    """
+    match = _SCHEME_RE.match(url)
+    if match:
+        return url if match.group(1).lower() in ("http", "https") else None
+    if _UNSLASHED_SCHEME_RE.match(url):
+        return None
+    return "https://" + url
 
 
 def is_valid_alias(alias: str) -> bool:

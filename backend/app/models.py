@@ -77,12 +77,9 @@ CURRENT_SCHEMA_VERSION = 3
 #: of them could issue the same ALTER TABLE concurrently.
 _MIGRATION_LOCK_KEY = 0x74696E79  # "tiny" as hex
 
-#: Bootstrap statements that are not per-table DDL, pre-built from string
-#: literals and executed by lookup. The bind parameter keeps the lock key out of
-#: the SQL text entirely.
-_MIGRATION_SQL = {
-    "advisory_lock": text("SELECT pg_advisory_xact_lock(:key)"),
-}
+#: Serializes the migration across cold starts. The key is a bind parameter, so
+#: it never appears in the SQL text.
+_ADVISORY_LOCK = text("SELECT pg_advisory_xact_lock(:key)")
 
 #: DDL for the v1 -> v2 ownership upgrade, pre-built per dialect. Built once
 #: from string literals and executed by dictionary lookup — never assembled from
@@ -137,11 +134,16 @@ def _ensure_owner_id(db: Session) -> None:
     if not inspector.has_table("urls"):
         Base.metadata.create_all(bind=conn)
         inspector = _sa_inspect(conn)
-    if "owner_id" in {c["name"] for c in inspector.get_columns("urls")}:
-        return
-
     # Only PostgreSQL and the test-only SQLite backend reach this code.
     dialect = "sqlite" if conn.dialect.name == "sqlite" else "postgresql"
+    if "owner_id" in {c["name"] for c in inspector.get_columns("urls")}:
+        # The column exists but the index may not: a database whose ALTER was
+        # interrupted, or one created before the index was added, would
+        # otherwise stay unindexed forever (every owner-scoped query then does
+        # a sequential scan). IF NOT EXISTS makes this free to re-run.
+        db.execute(_OWNER_ID_CREATE_INDEX[dialect])
+        return
+
     try:
         db.execute(_OWNER_ID_ADD_COLUMN[dialect])
     except (IntegrityError, OperationalError, ProgrammingError):
@@ -209,7 +211,7 @@ def ensure_schema_version(db: Session) -> None:
     if conn.dialect.name == "postgresql":
         # Transaction-scoped: held until the commit/rollback below, so every DDL
         # step (create_all included) is serialized across cold starts.
-        db.execute(_MIGRATION_SQL["advisory_lock"], {"key": _MIGRATION_LOCK_KEY})
+        db.execute(_ADVISORY_LOCK, {"key": _MIGRATION_LOCK_KEY})
 
     # Make the bootstrap self-sufficient: pointing at an empty database must
     # create the schema rather than fail on a missing schema_version table.

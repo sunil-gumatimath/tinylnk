@@ -9,7 +9,9 @@ normalized with ``str()``.
 import csv
 import secrets
 from collections import Counter
+from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from io import StringIO
 from typing import Any, cast
 from urllib.parse import urlparse
@@ -137,6 +139,21 @@ def update_url(
     return url
 
 
+def delete_url(db: Session, url: models.URL) -> None:
+    """Delete a link together with its click history.
+
+    Deleting the parent through the ORM cascade loads every ``ClickEvent`` row
+    into the session first, so a link with a million clicks pulls a million
+    rows into memory just to delete them. Bulk-delete the children, then the
+    parent — same result, one DELETE against the index.
+    """
+    db.query(models.ClickEvent).filter(models.ClickEvent.url_id == url.id).delete(
+        synchronize_session=False
+    )
+    db.delete(url)
+    db.commit()
+
+
 def _ensure_utc(value: datetime | None) -> datetime | None:
     """Attach UTC to naive datetimes so comparisons stay timezone-aware."""
     if value is not None and value.tzinfo is None:
@@ -159,6 +176,19 @@ def _filtered_clicks_query(
     if end_date:
         query = query.filter(models.ClickEvent.clicked_at <= end_date)
     return query
+
+
+@lru_cache(maxsize=1024)
+def _parse_user_agent(user_agent: str) -> tuple[str, str]:
+    """Parse a user agent string once per process into ``(browser, os)``.
+
+    ``user_agents.parse`` runs dozens of regexes. A stats request parses every
+    distinct UA on the link and the CSV export parses as it streams; real
+    traffic repeats a handful of strings, so the cache turns almost all of
+    that work into a dict lookup.
+    """
+    ua = parse(user_agent)
+    return ua.browser.family, ua.os.family
 
 
 def record_click(
@@ -272,22 +302,18 @@ def get_url_stats(
     )
     browser_dict: Counter[str] = Counter()
     os_dict: Counter[str] = Counter()
-    # Distinct user agents are parsed once and reused for the recent-clicks
-    # list, so that feed shows "Chrome · Windows" instead of a raw UA string.
-    ua_cache: dict[str | None, tuple[str, str]] = {}
     for ua_string, n in ua_rows:
-        if ua_string:
-            ua = parse(ua_string)
-            browser, os_name = ua.browser.family, ua.os.family
-        else:
-            browser = os_name = "Unknown"
-        ua_cache[ua_string] = (browser, os_name)
+        browser, os_name = (
+            _parse_user_agent(ua_string) if ua_string else ("Unknown", "Unknown")
+        )
         browser_dict[browser] += n
         os_dict[os_name] += n
 
     recent_clicks = []
     for click in base.order_by(models.ClickEvent.clicked_at.desc()).limit(recent_limit).all():
-        browser, os_name = ua_cache.get(click.user_agent, ("Unknown", "Unknown"))
+        browser, os_name = (
+            _parse_user_agent(click.user_agent) if click.user_agent else ("Unknown", "Unknown")
+        )
         recent_clicks.append(
             {
                 "clicked_at": click.clicked_at,
@@ -319,34 +345,39 @@ def get_url_stats(
     }
 
 
-def export_stats_csv(
+def iter_stats_csv(
     db: Session,
-    short_code: str,
+    url_id: int,
     start_date: datetime | None = None,
     end_date: datetime | None = None,
-) -> str | None:
-    """Export click events as a CSV string."""
-    url = get_url_by_code(db, short_code)
-    if not url:
-        return None
+) -> Iterator[str]:
+    """Yield click events as CSV chunks, newest first.
 
-    query = _filtered_clicks_query(db, url.id, start_date, end_date)
-
+    Streamed on purpose: the rows are walked in batches and each chunk is sent
+    as it is produced, so exporting a link with millions of clicks costs a
+    constant amount of memory instead of one huge string.
+    """
     buf = StringIO()
     writer = csv.writer(buf)
+
+    def flush() -> str:
+        chunk = buf.getvalue()
+        buf.seek(0)
+        buf.truncate(0)
+        return chunk
+
     writer.writerow(["clicked_at", "referrer", "browser", "os", "ip_address"])
+    yield flush()
 
-    # Stream in batches so huge histories don't materialize as ORM objects.
-    ua_cache: dict[str | None, tuple[str, str]] = {}
-    for click in query.order_by(models.ClickEvent.clicked_at.desc()).yield_per(1000):
-        if click.user_agent not in ua_cache:
-            if click.user_agent:
-                ua = parse(click.user_agent)
-                ua_cache[click.user_agent] = (ua.browser.family, ua.os.family)
-            else:
-                ua_cache[click.user_agent] = ("Unknown", "Unknown")
-        browser, os_name = ua_cache[click.user_agent]
-
+    rows = (
+        _filtered_clicks_query(db, url_id, start_date, end_date)
+        .order_by(models.ClickEvent.clicked_at.desc())
+        .yield_per(1000)
+    )
+    for written, click in enumerate(rows, start=1):
+        browser, os_name = (
+            _parse_user_agent(click.user_agent) if click.user_agent else ("Unknown", "Unknown")
+        )
         clicked_at = _ensure_utc(click.clicked_at)
         writer.writerow(
             [
@@ -357,8 +388,10 @@ def export_stats_csv(
                 click.ip_address or "",
             ]
         )
+        if written % 500 == 0:
+            yield flush()
 
-    return buf.getvalue()
+    yield flush()
 
 
 def _scoped_urls_query(
@@ -445,14 +478,21 @@ def resolve_owner(
     return None
 
 
-def is_url_expired(url: models.URL) -> bool:
-    """Check if a URL has expired."""
+def url_block_reason(url: models.URL) -> str | None:
+    """Why this link must not redirect: ``"limit"``, ``"expired"``, or None.
+
+    The single source of truth for both rules — the redirect path and
+    ``is_url_expired`` read it, so a change to either rule cannot drift.
+    """
     if url.max_clicks is not None and url.click_count >= url.max_clicks:
-        return True
-    if url.expires_at is None:
-        return False
-    expires_at = url.expires_at
-    if expires_at.tzinfo is None:
-        expires_at = expires_at.replace(tzinfo=timezone.utc)
-    return datetime.now(timezone.utc) > expires_at
+        return "limit"
+    expires_at = _ensure_utc(url.expires_at)
+    if expires_at is None:
+        return None
+    return "expired" if datetime.now(timezone.utc) > expires_at else None
+
+
+def is_url_expired(url: models.URL) -> bool:
+    """Check whether a URL is dead — expired or past its click limit."""
+    return url_block_reason(url) is not None
 

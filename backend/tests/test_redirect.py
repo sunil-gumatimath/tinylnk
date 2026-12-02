@@ -120,17 +120,32 @@ class TestErrorConditions:
         )
         assert resp.status_code == 422
 
-    def test_max_clicks_exhausted_via_update_410(self, client: TestClient):
-        """A link whose limit is set to 1 via UPDATE goes 410 after one click
-        (covers the exhausted-limit path now that create-time 0 is invalid)."""
+    def test_max_clicks_set_by_update_410(self, client: TestClient, auth_headers: dict):
+        """A link whose limit is set to 1 via UPDATE goes 410 after one click.
+
+        The link is created owned (auth headers) so the UPDATE is allowed; the
+        atomic claim inside ``record_click`` is covered separately in
+        test_crud. This asserts the endpoint actually refuses the second click.
+        """
         resp = client.post(
             "/api/shorten",
             json={"url": "https://example.com/zero-limit"},
+            headers=auth_headers,
         )
         code = resp.json()["short_code"]
 
-        response = client.get(f"/{code}", follow_redirects=False)
-        assert response.status_code == 302
+        update = client.put(
+            f"/api/urls/{code}",
+            json={"max_clicks": 1},
+            headers=auth_headers,
+        )
+        assert update.status_code == 200, update.text
+        assert update.json()["max_clicks"] == 1
+
+        assert client.get(f"/{code}", follow_redirects=False).status_code == 302
+        second = client.get(f"/{code}", follow_redirects=False)
+        assert second.status_code == 410
+        assert "click limit" in second.json()["detail"].lower()
 
     def test_reserved_alias_returns_404(self, client: TestClient):
         """Reserved aliases (api, docs, assets, etc.) cannot be used as short

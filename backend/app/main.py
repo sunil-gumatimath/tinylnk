@@ -17,25 +17,33 @@ _PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(
 load_dotenv(os.path.join(_PROJECT_ROOT, ".env.local"))
 load_dotenv(os.path.join(_PROJECT_ROOT, ".env"))
 
-from datetime import datetime, timezone
+from collections.abc import Iterator
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 
 import qrcode
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    RedirectResponse,
+    StreamingResponse,
+)
 from PIL import ImageColor
 from slowapi import Limiter
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 from sqlalchemy.orm import Session
 from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from . import crud, models, schemas
-from .auth import AuthUser, OptionalAuthUser
+from .auth import AUTH_DISABLED, AUTH_DISABLED_SUB, AuthUser, OptionalAuthUser
 from .database import SessionLocal, get_db
 from .logging_config import RequestLogMiddleware, setup_logging
-from .utils import anonymize_ip, is_safe_url, is_valid_alias
+from .utils import anonymize_ip, is_safe_url, is_valid_alias, normalize_scheme
 
 logger = logging.getLogger(__name__)
 
@@ -82,6 +90,10 @@ RL_TAGS = os.getenv("TINYLNK_RATE_LIMIT_TAGS", "60/minute")
 RL_DELETE = os.getenv("TINYLNK_RATE_LIMIT_DELETE", "20/minute")
 RL_REDIRECT = os.getenv("TINYLNK_RATE_LIMIT_REDIRECT", "600/minute")
 RL_QR = os.getenv("TINYLNK_RATE_LIMIT_QR", "120/minute")
+# Every endpoint that verifies a Bearer token must be limited: an unknown ``kid``
+# makes the JWKS client refetch Clerk's key set, so an unlimited token-accepting
+# route is also an outbound-request amplifier.
+RL_ME = os.getenv("TINYLNK_RATE_LIMIT_ME", "60/minute")
 
 # Users whose Clerk sub is in this comma-separated allowlist can manage any
 # link — including ownerless legacy rows created before per-user ownership
@@ -89,6 +101,10 @@ RL_QR = os.getenv("TINYLNK_RATE_LIMIT_QR", "120/minute")
 ADMIN_USER_IDS = {
     uid.strip() for uid in os.getenv("TINYLNK_ADMIN_USER_IDS", "").split(",") if uid.strip()
 }
+# With auth disabled the bypass identity manages every link, including the
+# ownerless rows and any links owned by real Clerk users.
+if AUTH_DISABLED:
+    ADMIN_USER_IDS.add(AUTH_DISABLED_SUB)
 
 # Docs are disabled by default in production (the OpenAPI schema leaks every
 # endpoint). Set TINYLNK_ENABLE_DOCS=true to expose /docs and /openapi.json.
@@ -131,27 +147,70 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         return response
 
 
-class RequestSizeLimitMiddleware(BaseHTTPMiddleware):
-    """Reject requests whose Content-Length exceeds 1 MB."""
+async def _send_too_large(scope: Scope, receive: Receive, send: Send) -> None:
+    await JSONResponse(
+        status_code=413,
+        content={"detail": "Request body too large."},
+    )(scope, receive, send)
+
+
+class RequestSizeLimitMiddleware:
+    """Reject request bodies over 1 MB, with or without a Content-Length header.
+
+    The header is checked first because it rejects the common case before a
+    single body byte is read. A chunked/streamed upload carries no
+    Content-Length, so the body is then buffered — up to the limit — and
+    rejected as soon as it grows past it; otherwise omitting the header is all
+    it takes to bypass the check. Buffering is bounded by the limit itself, and
+    every endpoint here takes JSON, so reading ahead costs nothing.
+    """
 
     MAX_BODY_SIZE = 1_048_576  # 1 MB
 
-    async def dispatch(self, request: Request, call_next):
-        content_length = request.headers.get("content-length")
-        if content_length:
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        declared = dict(scope["headers"]).get(b"content-length")
+        if declared is not None:
             try:
-                too_large = int(content_length) > self.MAX_BODY_SIZE
+                too_large = int(declared) > self.MAX_BODY_SIZE
             except ValueError:
-                return JSONResponse(
+                await JSONResponse(
                     status_code=400,
                     content={"detail": "Invalid Content-Length header."},
-                )
+                )(scope, receive, send)
+                return
             if too_large:
-                return JSONResponse(
-                    status_code=413,
-                    content={"detail": "Request body too large."},
-                )
-        return await call_next(request)
+                await _send_too_large(scope, receive, send)
+                return
+
+        queued: list[dict] = []
+        body = b""
+        while True:
+            message = await receive()
+            if message["type"] != "http.request":
+                queued.append(message)  # disconnect etc. — nothing to measure
+                break
+            body += message.get("body", b"")
+            if len(body) > self.MAX_BODY_SIZE:
+                await _send_too_large(scope, receive, send)
+                return
+            if not message.get("more_body", False):
+                queued.append({"type": "http.request", "body": body, "more_body": False})
+                break
+
+        async def replay_receive() -> dict:
+            """Replay the buffered body once, then defer to the real receive."""
+            if queued:
+                return queued.pop(0)
+            return await receive()
+
+        await self.app(scope, replay_receive, send)
 
 
 app.add_middleware(SecurityHeadersMiddleware)
@@ -263,17 +322,25 @@ def _generate_qr(
     return data
 
 
-def _parse_date(date_str: str | None) -> datetime | None:
-    """Parse an ISO date string to a datetime object."""
+def _parse_date(date_str: str | None, *, end_of_day: bool = False) -> datetime | None:
+    """Parse an ISO date/datetime string to an aware UTC datetime.
+
+    A date-only value (``2026-12-03``) parses as midnight, so using it as the
+    end of a range silently drops every click made during the day the user
+    asked for. ``end_of_day`` extends a date-only value to the last
+    microsecond of that day.
+    """
     if not date_str:
         return None
     try:
         dt = datetime.fromisoformat(date_str.replace("Z", "+00:00"))
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        return dt
     except ValueError:
         return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    if end_of_day and len(date_str.strip()) == 10:
+        dt = dt + timedelta(days=1) - timedelta(microseconds=1)
+    return dt
 
 
 def _url_response(db_url: models.URL, base_url: str) -> schemas.URLResponse:
@@ -328,11 +395,12 @@ def _claim_click_or_410(db: Session, url: models.URL, request: Request) -> None:
 
 def _check_redirectable(url: models.URL) -> None:
     """Raise 410 if the link is dead (click limit reached or expired)."""
-    # Enforce the click limit BEFORE recording — never count a click that pushes
-    # a link past its cap, and never redirect a link that's already at/over it.
-    if url.max_clicks is not None and url.click_count >= url.max_clicks:
+    # Both rules live in crud.url_block_reason: enforcing the click limit here
+    # (before recording) means a click is never counted past the cap.
+    reason = crud.url_block_reason(url)
+    if reason == "limit":
         raise HTTPException(status_code=410, detail="This short URL has reached its click limit.")
-    if crud.is_url_expired(url):
+    if reason == "expired":
         raise HTTPException(status_code=410, detail="This short URL has expired.")
 
 
@@ -417,11 +485,15 @@ async def shorten_url(
         if existing:
             raise HTTPException(status_code=409, detail="This alias is already taken.")
 
-    # URL validation — enforce http(s) scheme only
-    url_str = str(url_data.url).strip()
-    if not url_str.startswith(("http://", "https://")):
-        url_str = "https://" + url_str
-        url_data.url = url_str
+    # URL validation — enforce http(s) only, whatever the scheme's case
+    # ("HTTP://example.com" must not become "https://HTTP://example.com").
+    url_str = normalize_scheme(str(url_data.url).strip())
+    if url_str is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Only http:// and https:// URLs are supported.",
+        )
+    url_data.url = url_str
 
     # Block internal / private network targets (SSRF prevention)
     if not is_safe_url(url_str):
@@ -475,10 +547,13 @@ async def update_url_endpoint(
 
     # Validate new URL if provided
     if update_data.original_url:
-        url_str = str(update_data.original_url).strip()
-        if not url_str.startswith(("http://", "https://")):
-            url_str = "https://" + url_str
-            update_data.original_url = url_str
+        url_str = normalize_scheme(str(update_data.original_url).strip())
+        if url_str is None:
+            raise HTTPException(
+                status_code=400,
+                detail="Only http:// and https:// URLs are supported.",
+            )
+        update_data.original_url = url_str
         if not is_safe_url(url_str):
             raise HTTPException(
                 status_code=400,
@@ -526,7 +601,7 @@ async def get_stats(
     """Get click analytics for a short URL (requires auth + ownership)."""
 
     parsed_start = _parse_date(start_date)
-    parsed_end = _parse_date(end_date)
+    parsed_end = _parse_date(end_date, end_of_day=True)
 
     url = crud.get_url_by_code(db, short_code)
     if not url or not crud.resolve_owner(url, auth["sub"], ADMIN_USER_IDS):
@@ -551,18 +626,27 @@ async def export_stats(
     """Export click analytics as CSV (requires auth + ownership)."""
 
     parsed_start = _parse_date(start_date)
-    parsed_end = _parse_date(end_date)
+    parsed_end = _parse_date(end_date, end_of_day=True)
 
     url = crud.get_url_by_code(db, short_code)
     if not url or not crud.resolve_owner(url, auth["sub"], ADMIN_USER_IDS):
         raise HTTPException(status_code=404, detail="Short URL not found.")
 
-    csv_data = crud.export_stats_csv(db, short_code, parsed_start, parsed_end)
-    if csv_data is None:
-        raise HTTPException(status_code=404, detail="Short URL not found.")
+    # Read the bind before returning: this request's session is closed when the
+    # handler returns, which is before a StreamingResponse has finished sending,
+    # so the generator below must not borrow it. Same engine, same database.
+    bind = db.get_bind()
 
-    return Response(
-        content=csv_data,
+    def csv_chunks() -> Iterator[str]:
+        """Stream the export from a session of its own."""
+        stream_db = Session(bind=bind)
+        try:
+            yield from crud.iter_stats_csv(stream_db, url.id, parsed_start, parsed_end)
+        finally:
+            stream_db.close()
+
+    return StreamingResponse(
+        csv_chunks(),
         media_type="text/csv",
         headers={
             "Content-Disposition": f'attachment; filename="tinylnk_{short_code}_analytics.csv"'
@@ -608,7 +692,8 @@ async def get_recent(
 
 
 @app.get("/api/me")
-async def get_me(auth: AuthUser):
+@limiter.limit(RL_ME)
+async def get_me(request: Request, auth: AuthUser):
     """Return the Clerk user id the backend sees for this caller.
 
     Diagnostic helper for an empty dashboard: compare this ``sub`` with the
@@ -648,8 +733,7 @@ async def delete_url_endpoint(
     if not url or not crud.resolve_owner(url, auth["sub"], ADMIN_USER_IDS):
         raise HTTPException(status_code=404, detail="Short URL not found.")
 
-    db.delete(url)
-    db.commit()
+    crud.delete_url(db, url)
     return None
 
 

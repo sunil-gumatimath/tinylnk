@@ -17,7 +17,9 @@ import socket
 import urllib.request
 from collections.abc import Generator
 
-# If the local network DNS resolver refuses queries for neon.tech, fallback to DoH.
+# Opt-in (TINYLNK_DNS_FALLBACK=true): when the local resolver refuses queries for
+# neon.tech, retry them over DNS-over-HTTPS. Off by default — this replaces a
+# process-global socket function, which is a large blast radius for a workaround.
 _orig_getaddrinfo = socket.getaddrinfo
 
 
@@ -45,7 +47,8 @@ def _fallback_getaddrinfo(host, port, *args, **kwargs):
         raise
 
 
-socket.getaddrinfo = _fallback_getaddrinfo
+if os.getenv("TINYLNK_DNS_FALLBACK", "false").lower() == "true":
+    socket.getaddrinfo = _fallback_getaddrinfo
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
@@ -77,7 +80,11 @@ if DATABASE_URL.startswith("postgresql+psycopg://"):
         engine_kwargs["pool_size"] = 5
         engine_kwargs["max_overflow"] = 5
         engine_kwargs["pool_recycle"] = 300
-        engine_kwargs["pool_pre_ping"] = False
+        # Neon closes idle connections (and a recycled connection can die
+        # between checkout and use). Without a pre-ping the first query on
+        # such a connection raises OperationalError -> 500. One extra round
+        # trip per checkout is the cheap side of that trade.
+        engine_kwargs["pool_pre_ping"] = True
 
     engine = create_engine(DATABASE_URL, **engine_kwargs)
 elif TESTING and DATABASE_URL.startswith("sqlite://"):

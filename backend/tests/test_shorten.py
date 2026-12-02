@@ -408,6 +408,26 @@ class TestEdgeCases:
         assert response.status_code == 200
         assert response.json()["original_url"] == long_url
 
+    def test_uppercase_scheme_accepted_unchanged(self, client: TestClient):
+        """``HTTP://example.com`` must not be mangled into
+        ``https://HTTP://example.com`` by a case-sensitive prefix check."""
+        response = client.post("/api/shorten", json={"url": "HTTP://example.com/Upper"})
+        assert response.status_code == 200, response.text
+        assert response.json()["original_url"] == "HTTP://example.com/Upper"
+
+    def test_bare_host_with_port_accepted(self, client: TestClient):
+        """A host:port must not be read as a scheme (urlparse would)."""
+        response = client.post("/api/shorten", json={"url": "example.com:8080/path"})
+        assert response.status_code == 200, response.text
+        assert response.json()["original_url"] == "https://example.com:8080/path"
+
+    def test_non_http_scheme_rejected(self, client: TestClient):
+        """Non-http(s) schemes are rejected explicitly, not prefixed."""
+        for bad in ("ftp://example.com/file", "mailto:someone@example.com"):
+            response = client.post("/api/shorten", json={"url": bad})
+            assert response.status_code == 400, f"{bad} -> {response.status_code}"
+            assert "http" in response.json()["detail"].lower()
+
 
 class TestParameterValidation:
     """max_clicks, expires_in_hours, and tag must pass schema validation."""
