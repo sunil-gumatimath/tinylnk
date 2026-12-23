@@ -5,7 +5,7 @@ psycopg[binary]>=3.2,<4  # PostgreSQL driver — required when DATABASE_URL is s
 python-dotenv==1.0.1
 slowapi==0.1.9
 user-agents==2.2.0
-qrcode[pil]==7.4.2
+qrcode[pil]==8.3.1
 PyJWT[crypto]>=2.8,<3  # runtime dep — Clerk JWT verification (RS256 needs cryptography)
 pydantic>=2.9,<3
 sentry-sdk>=2.0,<3.0
